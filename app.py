@@ -211,6 +211,15 @@ HTML_TEMPLATE = """
             </button>
         </form>
     </div>
+    <script>
+        (function() {
+            const hash = window.location.hash || '';
+            const match = hash.match(/[#&]k=([^&]+)/);
+            if (match) {
+                sessionStorage.setItem('e2ee_invite_key', decodeURIComponent(match[1]));
+            }
+        })();
+    </script>
 
     <!-- Lobby View -->
     {% elif not session.get('room_type') %}
@@ -233,8 +242,8 @@ HTML_TEMPLATE = """
 
             <div class="border-t border-gray-800"></div>
 
-            <form action="/create_room" method="POST" class="space-y-2">
-                <label class="block text-[12px] uppercase tracking-widest text-gray-500">Create Private Room</label>
+            <form action="/create_room" method="POST" id="create-room-form" class="space-y-2">
+                <label class="block text-[12px] uppercase tracking-widest text-gray-500">Create Private Room (E2EE)</label>
                 <div class="flex space-x-2">
                     <input type="text" name="room_name" placeholder="ROOM NAME" required
                         class="flex-1 bg-black border border-gray-600 text-white p-2 text-sm focus:border-white outline-none uppercase font-mono">
@@ -242,24 +251,60 @@ HTML_TEMPLATE = """
                         CREATE
                     </button>
                 </div>
+                <input type="password" id="create-room-key" placeholder="E2EE PASSPHRASE (AUTO-GENERATED IF EMPTY)" autocomplete="new-password"
+                    class="w-full bg-black border border-gray-800 text-white p-2 text-xs focus:border-white outline-none font-mono">
             </form>
 
             <div class="border-t border-gray-800"></div>
 
-            <form action="/join_room" method="POST" class="space-y-2">
+            <form action="/join_room" method="POST" id="join-room-form" class="space-y-2">
                 <label class="block text-[12px] uppercase tracking-widest text-gray-500">Join Room</label>
                 <div class="flex space-x-2">
-                    <input type="text" name="room_code" placeholder="CODE (e.g. ABCD)" required maxlength="4" pattern="[A-Za-z]{4}"
+                    <input type="text" name="room_code" id="join-room-code" placeholder="CODE (e.g. ABCD)" required maxlength="4" pattern="[A-Za-z]{4}"
                         class="flex-1 bg-black border border-gray-600 text-white p-2 text-sm focus:border-white outline-none font-mono uppercase">
                     <button type="submit" class="bg-gray-800 hover:bg-white hover:text-black border border-gray-600 hover:border-white text-white px-4 text-xs uppercase tracking-widest transition">
                         JOIN
                     </button>
                 </div>
+                <input type="password" id="join-room-key" placeholder="E2EE KEY / PASSPHRASE (OPTIONAL IF USING LINK)" autocomplete="off"
+                    class="w-full bg-black border border-gray-800 text-white p-2 text-xs focus:border-white outline-none font-mono">
             </form>
             
-            <a href="/logout" class="block text-center text-xs text-red-500 hover:text-red-400 uppercase tracking-widest mt-4">[ DISCONNECT ]</a>
+            <a href="/logout" onclick="Object.keys(sessionStorage).filter(k => k.startsWith('e2ee_')).forEach(k => sessionStorage.removeItem(k));" class="block text-center text-xs text-red-500 hover:text-red-400 uppercase tracking-widest mt-4">[ DISCONNECT ]</a>
         </div>
     </div>
+    <script>
+        (function() {
+            const hash = window.location.hash || '';
+            const match = hash.match(/[#&]k=([^&]+)/);
+            if (match) {
+                sessionStorage.setItem('e2ee_invite_key', decodeURIComponent(match[1]));
+            }
+            const createForm = document.getElementById('create-room-form');
+            if (createForm) {
+                createForm.addEventListener('submit', () => {
+                    const keyInput = document.getElementById('create-room-key');
+                    let secret = keyInput ? keyInput.value.trim() : '';
+                    if (!secret) {
+                        const bytes = new Uint8Array(24);
+                        crypto.getRandomValues(bytes);
+                        secret = btoa(String.fromCharCode(...bytes)).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+                    }
+                    sessionStorage.setItem('e2ee_pending_key', secret);
+                });
+            }
+            const joinForm = document.getElementById('join-room-form');
+            if (joinForm) {
+                joinForm.addEventListener('submit', () => {
+                    const code = (document.getElementById('join-room-code')?.value || '').trim().toUpperCase();
+                    const secret = (document.getElementById('join-room-key')?.value || '').trim();
+                    if (code && secret) {
+                        sessionStorage.setItem('e2ee_key_' + code, secret);
+                    }
+                });
+            }
+        })();
+    </script>
     
     <!-- Chat View -->
     {% else %}
@@ -272,17 +317,39 @@ HTML_TEMPLATE = """
                         {% if session.get('room_code') %}SECURE // {{ session['room_name'] }}{% else %}ANON_HERE // GLOBAL{% endif %}
                     </h1>
                 </div>
-                <div class="flex space-x-4 mt-1">
+                <div class="flex flex-wrap gap-x-4 gap-y-1 mt-1 items-center">
                     {% if session.get('room_code') %}
                     <span class="text-[12px] text-gray-500 uppercase tracking-widest">FREQ CODE: <span class="text-white border border-gray-700 px-1">{{ session['room_code'] }}</span></span>
                     {% endif %}
                     <span class="text-[12px] text-gray-500 uppercase tracking-widest">ACTIVE NODES: <span id="node-count" class="text-white">1</span></span>
+                    <button type="button" id="e2ee-badge" onclick="toggleKeyPanel()" class="text-[11px] uppercase tracking-widest border px-1.5 py-0.5 transition border-gray-700 text-gray-400 hover:border-white hover:text-white">
+                        [E2EE: INIT]
+                    </button>
+                    {% if session.get('room_code') %}
+                    <button type="button" id="copy-invite-btn" onclick="copyInviteLink()" class="text-[11px] text-gray-400 hover:text-white uppercase tracking-widest border border-gray-700 hover:border-white px-1.5 py-0.5 transition">
+                        [COPY INVITE]
+                    </button>
+                    {% endif %}
                 </div>
             </div>
             <div class="flex items-center space-x-4">
                 <span class="text-[12px] text-gray-400 uppercase tracking-wider hidden sm:inline">Node: <span class="text-white">{{ session['username'] }}</span></span>
                 <a href="/leave_room" class="text-[12px] text-gray-500 hover:text-white uppercase tracking-wider border border-gray-800 px-2 py-1 hover:border-white transition">[EXIT NET]</a>
             </div>
+        </div>
+
+        <div id="e2ee-key-panel" class="hidden bg-black border-b border-gray-800 p-3">
+            <form id="e2ee-key-form" class="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center max-w-3xl mx-auto">
+                <span class="text-[11px] text-gray-400 uppercase tracking-widest whitespace-nowrap">E2EE KEY:</span>
+                <input type="password" id="e2ee-key-input" placeholder="ENTER PASSPHRASE TO ENCRYPT / DECRYPT..." autocomplete="off"
+                    class="flex-1 bg-black border border-gray-600 text-white px-3 py-1.5 text-xs focus:border-white outline-none font-mono">
+                <div class="flex gap-2">
+                    <button type="submit" class="bg-white hover:bg-gray-200 text-black px-4 py-1.5 text-xs font-bold uppercase tracking-widest transition">SET KEY</button>
+                    {% if not session.get('room_code') %}
+                    <button type="button" onclick="clearGlobalKey()" class="border border-gray-700 hover:border-red-500 text-gray-400 hover:text-red-400 px-3 py-1.5 text-xs uppercase tracking-widest transition">DISABLE</button>
+                    {% endif %}
+                </div>
+            </form>
         </div>
 
         <div id="message-container" class="flex-1 overflow-y-auto p-4 space-y-4 scrollbar-hide">
@@ -293,7 +360,7 @@ HTML_TEMPLATE = """
             <form id="chat-form" class="flex space-x-2">
                 <input type="text" id="msg-input" placeholder="ENTER MESSAGE..." required autocomplete="off"
                     class="flex-1 bg-black border border-gray-600 text-white p-3 rounded-none focus:border-white focus:ring-0 outline-none font-mono">
-                <button type="submit" class="bg-white hover:bg-gray-200 text-black px-6 py-2 rounded-none font-bold uppercase tracking-widest transition">SEND</button>
+                <button type="submit" id="send-btn" class="bg-white hover:bg-gray-200 text-black px-6 py-2 rounded-none font-bold uppercase tracking-widest transition">SEND</button>
             </form>
             <div id="status-msg" class="text-[12px] text-gray-600 mt-2 text-center uppercase tracking-widest">Message vanishes in 1hr.</div>
         </div>
@@ -303,9 +370,21 @@ HTML_TEMPLATE = """
         const container = document.getElementById('message-container');
         const form = document.getElementById('chat-form');
         const input = document.getElementById('msg-input');
+        const sendBtn = document.getElementById('send-btn');
         const statusMsg = document.getElementById('status-msg');
         const nodeCount = document.getElementById('node-count');
+        const e2eeBadge = document.getElementById('e2ee-badge');
+        const keyPanel = document.getElementById('e2ee-key-panel');
+        const keyForm = document.getElementById('e2ee-key-form');
+        const keyInput = document.getElementById('e2ee-key-input');
+
         const currentUser = "{{ session['username'] }}";
+        const roomCode = "{{ session.get('room_code') or '' }}";
+        const isPrivateRoom = Boolean(roomCode);
+        const E2EE_PREFIX = "E2EE:v1:";
+
+        let activeSecret = null;
+        let activeCryptoKey = null;
 
         function scrollToBottom() { container.scrollTop = container.scrollHeight; }
 
@@ -317,6 +396,185 @@ HTML_TEMPLATE = """
                 .replace(/>/g, "&gt;")
                 .replace(/"/g, "&quot;")
                 .replace(/'/g, "&#039;");
+        }
+
+        function toBase64Url(uint8) {
+            let bin = '';
+            for (let i = 0; i < uint8.length; i++) bin += String.fromCharCode(uint8[i]);
+            return btoa(bin).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+        }
+
+        function fromBase64Url(str) {
+            let b64 = str.replace(/-/g, '+').replace(/_/g, '/');
+            while (b64.length % 4) b64 += '=';
+            const bin = atob(b64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            return bytes;
+        }
+
+        async function deriveRoomKey(secret) {
+            if (!secret || !window.crypto || !window.crypto.subtle) return null;
+            const enc = new TextEncoder();
+            const keyMaterial = await window.crypto.subtle.importKey(
+                'raw',
+                enc.encode(secret),
+                { name: 'PBKDF2' },
+                false,
+                ['deriveKey']
+            );
+            const scope = isPrivateRoom ? ('room:' + roomCode) : 'global';
+            return await window.crypto.subtle.deriveKey(
+                {
+                    name: 'PBKDF2',
+                    salt: enc.encode('AnonHere-E2EE-v1-' + scope),
+                    iterations: 100000,
+                    hash: 'SHA-256'
+                },
+                keyMaterial,
+                { name: 'AES-GCM', length: 256 },
+                false,
+                ['encrypt', 'decrypt']
+            );
+        }
+
+        async function encryptPayload(plaintext) {
+            if (!activeCryptoKey) return plaintext;
+            const iv = window.crypto.getRandomValues(new Uint8Array(12));
+            const encoded = new TextEncoder().encode(plaintext);
+            const cipherBuf = await window.crypto.subtle.encrypt(
+                { name: 'AES-GCM', iv: iv },
+                activeCryptoKey,
+                encoded
+            );
+            return `${E2EE_PREFIX}${toBase64Url(iv)}:${toBase64Url(new Uint8Array(cipherBuf))}`;
+        }
+
+        async function decryptPayload(payload) {
+            if (typeof payload !== 'string' || !payload.startsWith(E2EE_PREFIX)) {
+                return { text: payload, encrypted: false, locked: false };
+            }
+            if (!activeCryptoKey) {
+                return { text: '[ENCRYPTED TRANSMISSION // KEY REQUIRED]', encrypted: true, locked: true };
+            }
+            try {
+                const rest = payload.slice(E2EE_PREFIX.length);
+                const parts = rest.split(':');
+                if (parts.length !== 2) throw new Error('Malformed ciphertext');
+                const iv = fromBase64Url(parts[0]);
+                const ct = fromBase64Url(parts[1]);
+                const plainBuf = await window.crypto.subtle.decrypt(
+                    { name: 'AES-GCM', iv: iv },
+                    activeCryptoKey,
+                    ct
+                );
+                return { text: new TextDecoder().decode(plainBuf), encrypted: true, locked: false };
+            } catch (e) {
+                return { text: '[ENCRYPTED TRANSMISSION // INVALID KEY]', encrypted: true, locked: true };
+            }
+        }
+
+        function updateE2EEUI() {
+            if (!window.crypto || !window.crypto.subtle) {
+                e2eeBadge.textContent = '[E2EE: HTTPS REQUIRED]';
+                e2eeBadge.className = 'text-[11px] uppercase tracking-widest border px-1.5 py-0.5 border-red-700 text-red-500';
+                return;
+            }
+            if (activeCryptoKey) {
+                e2eeBadge.textContent = '[E2EE: AES-256-GCM]';
+                e2eeBadge.className = 'text-[11px] uppercase tracking-widest border px-1.5 py-0.5 transition border-white text-white';
+                input.disabled = false;
+                sendBtn.disabled = false;
+                input.placeholder = 'ENTER ENCRYPTED MESSAGE...';
+            } else if (isPrivateRoom) {
+                e2eeBadge.textContent = '[E2EE: LOCKED]';
+                e2eeBadge.className = 'text-[11px] uppercase tracking-widest border px-1.5 py-0.5 transition border-red-500 text-red-500';
+                input.disabled = true;
+                sendBtn.disabled = true;
+                input.placeholder = 'ENTER E2EE KEY ABOVE TO UNLOCK ROOM...';
+                keyPanel.classList.remove('hidden');
+            } else {
+                e2eeBadge.textContent = '[E2EE: OFF]';
+                e2eeBadge.className = 'text-[11px] uppercase tracking-widest border px-1.5 py-0.5 transition border-gray-700 text-gray-400 hover:border-white hover:text-white';
+                input.disabled = false;
+                sendBtn.disabled = false;
+                input.placeholder = 'ENTER MESSAGE...';
+            }
+        }
+
+        async function setSecret(secret) {
+            activeSecret = secret || null;
+            activeCryptoKey = activeSecret ? await deriveRoomKey(activeSecret) : null;
+            const storageKey = isPrivateRoom ? ('e2ee_key_' + roomCode) : 'e2ee_global_key';
+            if (activeSecret) {
+                sessionStorage.setItem(storageKey, activeSecret);
+            } else {
+                sessionStorage.removeItem(storageKey);
+            }
+            updateE2EEUI();
+            container.dataset.hash = '';
+            fetchMessages();
+        }
+
+        function toggleKeyPanel() {
+            keyPanel.classList.toggle('hidden');
+            if (!keyPanel.classList.contains('hidden')) {
+                keyInput.value = activeSecret || '';
+                keyInput.focus();
+            }
+        }
+
+        function clearGlobalKey() {
+            keyPanel.classList.add('hidden');
+            setSecret(null);
+        }
+
+        async function copyInviteLink() {
+            if (!isPrivateRoom) return;
+            if (!activeSecret) {
+                statusMsg.textContent = "SET AN E2EE KEY BEFORE SHARING INVITE.";
+                statusMsg.classList.add('text-red-500');
+                return;
+            }
+            const url = `${window.location.origin}/join/${roomCode}#k=${encodeURIComponent(activeSecret)}`;
+            try {
+                await navigator.clipboard.writeText(url);
+                const btn = document.getElementById('copy-invite-btn');
+                if (btn) {
+                    const orig = btn.textContent;
+                    btn.textContent = '[COPIED]';
+                    setTimeout(() => btn.textContent = orig, 1500);
+                }
+            } catch (e) {
+                prompt('COPY INVITE LINK:', url);
+            }
+        }
+
+        keyForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const val = keyInput.value.trim();
+            if (isPrivateRoom && !val) return;
+            keyPanel.classList.add('hidden');
+            await setSecret(val || null);
+        });
+
+        async function initE2EE() {
+            let secret = null;
+            const hash = window.location.hash || '';
+            const match = hash.match(/[#&]k=([^&]+)/);
+            if (match) {
+                secret = decodeURIComponent(match[1]);
+                history.replaceState(null, '', window.location.pathname + window.location.search);
+            } else if (isPrivateRoom) {
+                secret = sessionStorage.getItem('e2ee_pending_key')
+                    || sessionStorage.getItem('e2ee_invite_key')
+                    || sessionStorage.getItem('e2ee_key_' + roomCode);
+                sessionStorage.removeItem('e2ee_pending_key');
+                sessionStorage.removeItem('e2ee_invite_key');
+            } else {
+                secret = sessionStorage.getItem('e2ee_global_key');
+            }
+            await setSecret(secret);
         }
 
         async function deleteMessage(id) {
@@ -336,35 +594,40 @@ HTML_TEMPLATE = """
                 
                 if (data.active_count !== undefined && nodeCount) nodeCount.textContent = data.active_count;
                 
-                const currentContent = messages.map(msg => msg.id).join(',');
+                const currentContent = messages.map(msg => msg.id).join(',') + '|' + (activeSecret || '');
                 if (container.dataset.hash !== currentContent) {
                     container.dataset.hash = currentContent;
                     if(messages.length === 0) {
                         container.innerHTML = '<div class="text-center py-10 text-gray-600 text-xs font-mono uppercase tracking-widest">Signal Silence.</div>';
                         return;
                     }
-                    container.innerHTML = messages.map(msg => {
+                    const rendered = await Promise.all(messages.map(async msg => {
                         const isMe = msg.username === currentUser;
-                        // Handle time: append Z if missing to assume UTC
                         let ts = msg.timestamp;
                         if (!ts.endsWith('Z') && !ts.includes('+')) ts += 'Z';
                         
                         const dateObj = new Date(ts);
                         const timeStr = dateObj.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
                         
+                        const decrypted = await decryptPayload(msg.content);
+                        const e2eeTag = decrypted.encrypted ? `<span class="ml-1 text-[10px] ${decrypted.locked ? 'text-red-500' : 'text-gray-400'}">[E2EE]</span>` : '';
                         const deleteBtn = isMe ? `<button onclick="deleteMessage(${msg.id})" class="ml-2 text-red-500 hover:text-red-300 text-[12px] border border-red-900 px-1 hover:border-red-500 transition uppercase">[DEL]</button>` : '';
+                        const bubbleStyle = decrypted.locked
+                            ? 'bg-black text-gray-500 border border-gray-700 italic'
+                            : (isMe ? 'bg-white text-black border border-white' : 'bg-black text-white border border-white');
 
                         return `
                             <div class="flex flex-col ${isMe ? 'items-end' : 'items-start'} msg-bubble group">
                                 <div class="text-[12px] text-gray-500 mb-1 px-1 font-mono uppercase flex items-center">
-                                    ${isMe ? 'YOU' : escapeHtml(msg.username)} <span class="text-gray-700 mx-1">|</span> ${timeStr} ${deleteBtn}
+                                    ${isMe ? 'YOU' : escapeHtml(msg.username)} <span class="text-gray-700 mx-1">|</span> ${timeStr} ${e2eeTag} ${deleteBtn}
                                 </div>
-                                <div class="${isMe ? 'bg-white text-black border border-white' : 'bg-black text-white border border-white'} max-w-[80%] px-4 py-2 rounded-none shadow-none text-sm break-words font-mono">
-                                    ${escapeHtml(msg.content)}
+                                <div class="${bubbleStyle} max-w-[80%] px-4 py-2 rounded-none shadow-none text-sm break-words font-mono">
+                                    ${escapeHtml(decrypted.text)}
                                 </div>
                             </div>
                         `;
-                    }).join('');
+                    }));
+                    container.innerHTML = rendered.join('');
                     scrollToBottom();
                 }
             } catch (e) { console.error("Connection lost...", e); }
@@ -372,16 +635,22 @@ HTML_TEMPLATE = """
 
         form.addEventListener('submit', async (e) => {
             e.preventDefault();
-            const content = input.value;
-            if (!content) return;
+            const plaintext = input.value;
+            if (!plaintext) return;
+            if (isPrivateRoom && !activeCryptoKey) {
+                keyPanel.classList.remove('hidden');
+                keyInput.focus();
+                return;
+            }
             input.value = ''; 
             statusMsg.textContent = "Each message vanishes 1h after sending.";
             statusMsg.classList.remove('text-red-500');
-            
+
+            const payload = await encryptPayload(plaintext);
             const res = await fetch('/api/messages', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ content: content })
+                body: JSON.stringify({ content: payload })
             });
             if (res.status === 429) {
                 statusMsg.textContent = "SLOW DOWN // TRANSMISSION RATE EXCEEDED";
@@ -390,8 +659,10 @@ HTML_TEMPLATE = """
             }
             fetchMessages(); 
         });
-        setInterval(fetchMessages, 2000);
-        fetchMessages();
+
+        initE2EE().then(() => {
+            setInterval(fetchMessages, 2000);
+        });
     </script>
     {% endif %}
 </body>
@@ -578,6 +849,17 @@ def login():
     update_user_presence(username)
     session.permanent = True
     session['username'] = username
+
+    pending_code = session.pop('pending_room_code', None)
+    if pending_code:
+        room = execute_query('SELECT * FROM rooms WHERE code = ?', (pending_code,), fetch_one=True)
+        if room:
+            session['room_type'] = 'private'
+            session['room_code'] = room['code']
+            session['room_name'] = room['name']
+        else:
+            flash("INVALID FREQUENCY CODE")
+
     return redirect(url_for('home'))
 
 @app.route('/logout')
@@ -633,6 +915,31 @@ def join_room():
     
     return redirect(url_for('home'))
 
+@app.route('/join/<code>')
+def join_room_link(code):
+    code = code.upper()
+    if not code.isalpha() or len(code) != 4:
+        flash("INVALID FREQUENCY CODE")
+        return redirect(url_for('home'))
+
+    if 'username' not in session:
+        session['pending_room_code'] = code
+        return redirect(url_for('home'))
+
+    if not check_rate_limit(request.remote_addr, 'join_fail', 5, 60):
+        flash("SECURITY LOCKOUT // TOO MANY FAILED ATTEMPTS")
+        return redirect(url_for('home'))
+
+    room = execute_query('SELECT * FROM rooms WHERE code = ?', (code,), fetch_one=True)
+    if room:
+        session['room_type'] = 'private'
+        session['room_code'] = room['code']
+        session['room_name'] = room['name']
+    else:
+        flash("INVALID FREQUENCY CODE")
+
+    return redirect(url_for('home'))
+
 @app.route('/leave_room')
 def leave_room():
     session.pop('room_type', None)
@@ -660,13 +967,15 @@ def api_messages():
         if not check_rate_limit(request.remote_addr, 'send_msg', 5, 10):
             return jsonify({"error": "Rate limit exceeded"}), 429
 
-        content = request.get_json().get('content')
-        if content:
+        data = request.get_json(silent=True) or {}
+        content = data.get('content')
+        if isinstance(content, str) and 0 < len(content) <= 32768:
             execute_query(
                 'INSERT INTO messages (username, content, room_code, timestamp) VALUES (?, ?, ?, ?)',
                 (session['username'], content, room_code, datetime.now(timezone.utc))
             )
             return jsonify({"status": "sent"})
+        return jsonify({"error": "Invalid message"}), 400
 
     # GET
     if room_code:

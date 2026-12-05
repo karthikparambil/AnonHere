@@ -23,7 +23,27 @@ except ImportError:
 app = Flask(__name__)
 app.secret_key = os.environ.get('SECRET_KEY', os.urandom(24))
 app.permanent_session_lifetime = timedelta(hours=1)
+app.config['SESSION_COOKIE_HTTPONLY'] = True
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+app.config['SESSION_COOKIE_SECURE'] = bool(os.environ.get('VERCEL') or os.environ.get('FORCE_HTTPS'))
 DB_FILE = 'anonchat.db'
+
+@app.before_request
+def enforce_https():
+    """Redirect plain HTTP requests to HTTPS in production to prevent MITM downgrade."""
+    proto = request.headers.get('X-Forwarded-Proto', '')
+    host = request.host.split(':')[0]
+    if proto == 'http' and host not in ('localhost', '127.0.0.1'):
+        return redirect(request.url.replace('http://', 'https://', 1), code=301)
+
+@app.after_request
+def add_security_headers(response):
+    """Attach transport and browser security headers without affecting payload speed."""
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['X-Frame-Options'] = 'DENY'
+    if request.is_secure or request.headers.get('X-Forwarded-Proto') == 'https':
+        response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
+    return response
 
 # --- Security / Rate Limiting (In-Memory) ---
 RATE_LIMITS = {}
